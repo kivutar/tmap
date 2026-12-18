@@ -4,6 +4,7 @@
 #include <draw.h>
 #include <event.h>
 #include <keyboard.h>
+#include <plumb.h>
 
 enum {
 	Nset = 16,
@@ -145,6 +146,23 @@ loadset(Tileset *s, char *name)
 		s->name = estrdup(name);
 	}
 	return 0;
+}
+
+void
+editset(Tileset *s)
+{
+	char wd[512], *p;
+	int fd;
+
+	if((fd = plumbopen("send", OWRITE)) < 0){
+		status("plumb: %r");
+		return;
+	}
+	p = path(s->name);
+	if(plumbsendtext(fd, "tmap", nil, getwd(wd, sizeof wd), p) < 0)
+		status("plumb: %r");
+	free(p);
+	close(fd);
 }
 
 int
@@ -977,7 +995,7 @@ layermenu(Mouse *m)
 void
 setmenu(Mouse *m)
 {
-	static char *items[] = {"add", "reload", "delete", nil};
+	static char *items[] = {"add", "edit", "reload", "delete", nil};
 	static Menu menu = {items};
 	char buf[256];
 	int i, n;
@@ -1003,12 +1021,15 @@ setmenu(Mouse *m)
 		dirty = 1;
 		break;
 	case 1:
+		editset(&set[cs]);
+		break;
+	case 2:
 		if(loadset(&set[cs], set[cs].name) < 0)
 			status("%s: %r", set[cs].name);
 		else
 			status("reloaded %s", set[cs].name);
 		break;
-	case 2:
+	case 3:
 		status("deleted %s, no undo", set[cs].name);
 		delset(cs);
 		dirty = 1;
