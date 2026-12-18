@@ -1,0 +1,4 @@
+A tile map editor for 9front, with layers and several tilesets; maps are text files, tilesets and exported maps are Plan 9 images. AI-generated with Claude.
+
+usage: tmap [-t wxh] [-s wxh] file.map [tileset...]
+install: mk install, or mk install BIN=$home/bin/$objtype
