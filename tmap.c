@@ -32,7 +32,8 @@ struct Layer {
 };
 
 struct Undo {
-	int	*cell[Nlayer];
+	Layer	layer[Nlayer];
+	int	nlayer, mw, mh;
 };
 
 char *file, *dir;
@@ -114,17 +115,12 @@ path(char *name)
 }
 
 int
-addset(char *name)
+loadset(Tileset *s, char *name)
 {
-	Tileset *s;
-	Image *i;
+	Image *i, *t;
 	char *p;
 	int fd;
 
-	if(nset == Nset){
-		werrstr("too many tilesets");
-		return -1;
-	}
 	p = path(name);
 	fd = open(p, OREAD);
 	free(p);
@@ -134,21 +130,39 @@ addset(char *name)
 	close(fd);
 	if(i == nil)
 		return -1;
-	s = &set[nset];
-	if((s->img = allocimage(display, Rect(0, 0, Dx(i->r), Dy(i->r)), RGBA32, 0, DTransparent)) == nil)
+	if((t = allocimage(display, Rect(0, 0, Dx(i->r), Dy(i->r)), RGBA32, 0, DTransparent)) == nil)
 		sysfatal("allocimage: %r");
-	draw(s->img, s->img->r, i, nil, i->r.min);
+	draw(t, t->r, i, nil, i->r.min);
 	freeimage(i);
-	s->name = estrdup(name);
-	s->nx = Dx(s->img->r) / tw;
-	s->ny = Dy(s->img->r) / th;
-	s->zimg = scale(s->img, zoom);
+	freeimage(s->img);
+	freeimage(s->zimg);
+	s->img = t;
+	s->nx = Dx(t->r) / tw;
+	s->ny = Dy(t->r) / th;
+	s->zimg = scale(t, zoom);
+	if(s->name != name){
+		free(s->name);
+		s->name = estrdup(name);
+	}
+	return 0;
+}
+
+int
+addset(char *name)
+{
+	if(nset == Nset){
+		werrstr("too many tilesets");
+		return -1;
+	}
+	memset(&set[nset], 0, sizeof set[0]);
+	if(loadset(&set[nset], name) < 0)
+		return -1;
 	cs = nset++;
 	return 0;
 }
 
 int
-addlayer(char *name)
+addlayer(char *name, int at)
 {
 	Layer *l;
 	int i;
@@ -157,13 +171,15 @@ addlayer(char *name)
 		werrstr("too many layers");
 		return -1;
 	}
-	l = &layer[nlayer];
+	memmove(&layer[at+1], &layer[at], (nlayer-at)*sizeof layer[0]);
+	l = &layer[at];
 	l->name = estrdup(name);
 	l->cell = emalloc(mw*mh*sizeof l->cell[0]);
 	for(i = 0; i < mw*mh; i++)
 		l->cell[i] = -1;
 	l->hidden = 0;
-	cl = nlayer++;
+	nlayer++;
+	cl = at;
 	return 0;
 }
 
@@ -214,7 +230,7 @@ readmap(int fd)
 			if(addset(f[1]) < 0)
 				sysfatal("%s:%d: %s: %r", file, line, f[1]);
 		}else if(strcmp(f[0], "layer") == 0 && n == 2){
-			if(addlayer(f[1]) < 0)
+			if(addlayer(f[1], nlayer) < 0)
 				sysfatal("%s:%d: %r", file, line);
 			y = 0;
 		}else if(nlayer > 0 && y < mh && n == mw){
@@ -304,49 +320,88 @@ export(char *name)
 }
 
 void
+freelayers(Layer *l, int n)
+{
+	while(n-- > 0){
+		free(l[n].name);
+		free(l[n].cell);
+	}
+}
+
+void
 pushundo(void)
 {
+	Undo *u;
 	int i;
 
 	if(nundo == Nundo){
-		for(i = 0; i < nlayer; i++)
-			free(undo[0].cell[i]);
+		freelayers(undo[0].layer, undo[0].nlayer);
 		memmove(undo, undo+1, (Nundo-1)*sizeof undo[0]);
 		nundo--;
 	}
+	u = &undo[nundo++];
+	u->nlayer = nlayer;
+	u->mw = mw;
+	u->mh = mh;
 	for(i = 0; i < nlayer; i++){
-		undo[nundo].cell[i] = emalloc(mw*mh*sizeof(int));
-		memmove(undo[nundo].cell[i], layer[i].cell, mw*mh*sizeof(int));
+		u->layer[i] = layer[i];
+		u->layer[i].name = estrdup(layer[i].name);
+		u->layer[i].cell = emalloc(mw*mh*sizeof(int));
+		memmove(u->layer[i].cell, layer[i].cell, mw*mh*sizeof(int));
 	}
-	nundo++;
 }
 
 void
 clearundo(void)
 {
-	int i;
-
 	while(nundo > 0){
 		nundo--;
-		for(i = 0; i < nlayer; i++)
-			free(undo[nundo].cell[i]);
+		freelayers(undo[nundo].layer, undo[nundo].nlayer);
 	}
 }
 
 int
 popundo(void)
 {
-	int i;
+	Undo *u;
 
 	if(nundo == 0)
 		return 0;
-	nundo--;
-	for(i = 0; i < nlayer; i++){
-		free(layer[i].cell);
-		layer[i].cell = undo[nundo].cell[i];
-	}
+	u = &undo[--nundo];
+	freelayers(layer, nlayer);
+	memmove(layer, u->layer, sizeof layer);
+	nlayer = u->nlayer;
+	mw = u->mw;
+	mh = u->mh;
+	if(cl >= nlayer)
+		cl = nlayer > 0 ? nlayer-1 : 0;
 	dirty = 1;
 	return 1;
+}
+
+void
+delset(int n)
+{
+	int i, k, *c;
+
+	clearundo();
+	for(i = 0; i < nlayer; i++)
+		for(k = 0; k < mw*mh; k++){
+			c = &layer[i].cell[k];
+			if(*c >= 0 && *c>>16 == n)
+				*c = -1;
+			else if(*c >= 0 && *c>>16 > n)
+				*c -= 1<<16;
+		}
+	if(ct >= 0 && ct>>16 >= n)
+		ct = ct>>16 == n ? -1 : ct - (1<<16);
+	freeimage(set[n].img);
+	freeimage(set[n].zimg);
+	free(set[n].name);
+	memmove(&set[n], &set[n+1], (nset-n-1)*sizeof set[0]);
+	nset--;
+	if(cs >= nset && cs > 0)
+		cs--;
 }
 
 void
@@ -354,7 +409,7 @@ resize(int w, int h)
 {
 	int *c, i, x, y;
 
-	clearundo();
+	pushundo();
 	for(i = 0; i < nlayer; i++){
 		c = emalloc(w*h*sizeof c[0]);
 		for(y = 0; y < h; y++)
@@ -741,34 +796,6 @@ menuexport(Mouse *m)
 }
 
 void
-menulayer(Mouse *m)
-{
-	char buf[256];
-
-	buf[0] = 0;
-	if(!ask("layer", buf, m))
-		return;
-	clearundo();
-	if(addlayer(buf) < 0)
-		status("%r");
-	dirty = 1;
-}
-
-void
-menutileset(Mouse *m)
-{
-	char buf[256];
-
-	buf[0] = 0;
-	if(!ask("tileset", buf, m))
-		return;
-	if(addset(buf) < 0)
-		status("%s: %r", buf);
-	else
-		dirty = 1;
-}
-
-void
 setbg(void)
 {
 	freeimage(back);
@@ -870,7 +897,126 @@ key(Rune k)
 	redraw();
 }
 
-char *items[] = {"write", "export", "undo", "layer", "tileset", "size", "background", "hide", "grid", "exit", nil};
+int
+layerat(Point p)
+{
+	int i;
+
+	for(i = 0; i < nlayer; i++)
+		if(ptinrect(p, layerr(i)))
+			return i;
+	return -1;
+}
+
+int
+setat(Point p)
+{
+	int i;
+
+	for(i = 0; i < nset; i++)
+		if(ptinrect(p, setr(i)))
+			return i;
+	return -1;
+}
+
+void
+layermenu(Mouse *m)
+{
+	static char *items[] = {"new", "rename", "delete", "up", "down", nil};
+	static Menu menu = {items};
+	char buf[256];
+	Layer l;
+	int i, n;
+
+	if((i = layerat(m->xy)) >= 0)
+		cl = i;
+	drawpanel();
+	n = emenuhit(3, m, &menu);
+	if(n < 0 || n > 0 && nlayer == 0)
+		return;
+	switch(n){
+	case 0:
+		buf[0] = 0;
+		if(!ask("layer", buf, m))
+			return;
+		pushundo();
+		if(addlayer(buf, nlayer > 0 ? cl+1 : 0) < 0)
+			status("%r");
+		break;
+	case 1:
+		snprint(buf, sizeof buf, "%s", layer[cl].name);
+		if(!ask("rename", buf, m))
+			return;
+		pushundo();
+		free(layer[cl].name);
+		layer[cl].name = estrdup(buf);
+		break;
+	case 2:
+		pushundo();
+		freelayers(&layer[cl], 1);
+		memmove(&layer[cl], &layer[cl+1], (nlayer-cl-1)*sizeof layer[0]);
+		nlayer--;
+		if(cl >= nlayer && cl > 0)
+			cl--;
+		break;
+	case 3:
+	case 4:
+		i = n == 3 ? cl+1 : cl-1;
+		if(i < 0 || i >= nlayer)
+			return;
+		pushundo();
+		l = layer[cl];
+		layer[cl] = layer[i];
+		layer[i] = l;
+		cl = i;
+		break;
+	}
+	dirty = 1;
+}
+
+void
+setmenu(Mouse *m)
+{
+	static char *items[] = {"add", "reload", "delete", nil};
+	static Menu menu = {items};
+	char buf[256];
+	int i, n;
+
+	if((i = setat(m->xy)) >= 0 && i != cs){
+		cs = i;
+		poff = 0;
+		layout();
+		redraw();
+	}
+	n = emenuhit(3, m, &menu);
+	if(n < 0 || n > 0 && nset == 0)
+		return;
+	switch(n){
+	case 0:
+		buf[0] = 0;
+		if(!ask("tileset", buf, m))
+			return;
+		if(addset(buf) < 0){
+			status("%s: %r", buf);
+			return;
+		}
+		dirty = 1;
+		break;
+	case 1:
+		if(loadset(&set[cs], set[cs].name) < 0)
+			status("%s: %r", set[cs].name);
+		else
+			status("reloaded %s", set[cs].name);
+		break;
+	case 2:
+		status("deleted %s, no undo", set[cs].name);
+		delset(cs);
+		dirty = 1;
+		break;
+	}
+}
+
+char *items[] = {"write", "export", "undo", "size", "background", "grid", "exit", nil};
 Menu menu = {items};
 
 void
@@ -893,17 +1039,18 @@ mouse(Mouse *m)
 		return;
 	}
 	if(m->buttons & 4){
-		switch(emenuhit(3, m, &menu)){
+		if(ptinrect(m->xy, panelr) && m->xy.y < rowr(nlayer + 1).min.y)
+			layermenu(m);
+		else if(ptinrect(m->xy, panelr))
+			setmenu(m);
+		else switch(emenuhit(3, m, &menu)){
 		case 0: key('w'); break;
 		case 1: menuexport(m); break;
 		case 2: key('u'); break;
-		case 3: menulayer(m); break;
-		case 4: menutileset(m); break;
-		case 5: menusize(m); break;
-		case 6: menubg(m); break;
-		case 7: key('h'); break;
-		case 8: key('g'); break;
-		case 9: key('q'); break;
+		case 3: menusize(m); break;
+		case 4: menubg(m); break;
+		case 5: key('g'); break;
+		case 6: key('q'); break;
 		}
 		layout();
 		redraw();
@@ -992,7 +1139,7 @@ main(int argc, char *argv[])
 		readmap(fd);
 		close(fd);
 	}else
-		addlayer("bg");
+		addlayer("bg", 0);
 	for(i = 1; i < argc; i++)
 		if(addset(argv[i]) < 0)
 			sysfatal("%s: %r", argv[i]);
