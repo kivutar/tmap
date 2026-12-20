@@ -45,6 +45,7 @@ int nset;
 Layer layer[Nlayer];
 int nlayer;
 int cs, cl, ct = -1;
+int nmissing;
 int zoom = 2, grid;
 Point org;
 int poff;
@@ -213,8 +214,10 @@ parsecell(char *s)
 	if(*e++ != '.' || n < 0 || n >= nset)
 		return -2;
 	t = strtol(e, &e, 10);
-	if(*e != 0 || t < 0 || t >= set[n].nx*set[n].ny)
+	if(*e != 0 || t < 0 || t > 0xffff)
 		return -2;
+	if(t >= set[n].nx*set[n].ny)
+		nmissing++;
 	return n<<16 | t;
 }
 
@@ -1159,6 +1162,8 @@ main(int argc, char *argv[])
 	if((fd = open(file, OREAD)) >= 0){
 		readmap(fd);
 		close(fd);
+		if(nmissing > 0)
+			status("%d cells use missing tiles", nmissing);
 	}else
 		addlayer("bg", 0);
 	for(i = 1; i < argc; i++)
